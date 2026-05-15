@@ -36,6 +36,7 @@ SUBDIRS = \
 		pg_overexplain \
 		pg_plan_advice \
 		pg_prewarm	\
+        rows_hint \
 		pg_stash_advice	\
 		pg_stat_statements \
 		pg_surgery	\
