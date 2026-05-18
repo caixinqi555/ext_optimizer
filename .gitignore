@@ -46,3 +46,5 @@ lib*.pc
 /.claude/
 /.codex/
 /workspace/
+/tmp_check
+/log
