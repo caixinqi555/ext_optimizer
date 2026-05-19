@@ -6,12 +6,15 @@ PGAPPICON = win32
 PROGRAM = rows_hint
 OBJS = \
     $(WIN32RES) \
+    rows_hint_connection.o \
     rows_hint.o
 
 TAP_TESTS = 1
 
 PG_CPPFLAGS = -I$(libpq_srcdir)
-PG_LIBS_INTERNAL = $(libpq_pgport)
+PG_LIBS_INTERNAL = -L$(top_builddir)/src/fe_utils -lpgfeutils $(libpq_pgport)
+
+rows_hint: $(OBJS) | submake-libpq submake-libpgport submake-libpgfeutils
 
 ifdef USE_PGXS
 PG_CONFIG = pg_config

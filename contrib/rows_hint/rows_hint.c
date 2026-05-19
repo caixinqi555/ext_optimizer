@@ -12,22 +12,37 @@
  */
 #include "postgres_fe.h"
 
+#include <ctype.h>
+
 #include "common/jsonapi.h"
-#include "common/connect.h"
 #include "common/logging.h"
+#include "common/string.h"
 #include "fe_utils/simple_list.h"
 #include "getopt_long.h"
 #include "libpq-fe.h"
 #include "mb/pg_wchar.h"
 #include "pg_getopt.h"
 #include "pqexpbuffer.h"
+#include "rows_hint_connection.h"
+
+typedef enum RowsHintQueryKind
+{
+	ROWS_HINT_QUERY_TEXT = 0,
+	ROWS_HINT_QUERY_FILE
+} RowsHintQueryKind;
+
+typedef struct RowsHintQueryInput
+{
+	RowsHintQueryKind kind;
+	char *value;
+} RowsHintQueryInput;
 
 typedef struct RowsHintOptions
 {
-    char *database;
-    char *port;
-    char *sql_file;
-    const char *progname;
+	RowsHintConnectionOptions connection;
+	RowsHintQueryInput *queries;
+	int query_count;
+	int query_capacity;
 } RowsHintOptions;
 
 typedef struct PlanNode
@@ -71,18 +86,26 @@ static JsonParseErrorType explain_json_scalar(void *state, char *token,
 
 static void usage(const char *progname)
 {
-    printf("%s sends SQL to a server and prints the result.\n\n", progname);
-    printf("Usage:\n");
-    printf("  %s -d DBNAME -p PORT [-f SQLFILE]\n\n", progname);
-    printf("Options:\n");
-    printf("  -d, --dbname=DBNAME       database name\n");
-    printf("  -f, --file=SQLFILE        SQL file path\n");
-    printf("  -p, --port=PORT           database server port\n");
-    printf("  -V, --version             output version information, then exit\n");
-    printf("  -?, --help                show this help, then exit\n");
-    printf("\n");
-    printf("Report bugs to <%s>.\n", PACKAGE_BUGREPORT);
-    printf("%s home page: <%s>\n", PACKAGE_NAME, PACKAGE_URL);
+	printf("%s generates rows hints from EXPLAIN ANALYZE JSON output.\n\n", progname);
+	printf("Usage:\n");
+	printf("  %s [connection options] [(-c SQL | -f FILE) ...]\n\n", progname);
+	printf("Connection options:\n");
+	printf("  -h, --host=HOST           database server host\n");
+	printf("  -p, --port=PORT           database server port\n");
+	printf("  -U, --username=USER       database user name\n");
+	printf("  -d, --dbname=DBNAME       database name, URI, or keyword connection string\n");
+	printf("  -W, --password            force password prompt\n");
+	printf("  -w, --no-password         never prompt for password\n");
+	printf("      --connect-timeout=S   connection timeout in seconds\n");
+	printf("\n");
+	printf("Options:\n");
+	printf("  -c, --command=SQL         execute one SELECT statement\n");
+	printf("  -f, --file=SQLFILE        SQL file path\n");
+	printf("  -V, --version             output version information, then exit\n");
+	printf("  -?, --help                show this help, then exit\n");
+	printf("\n");
+	printf("Report bugs to <%s>.\n", PACKAGE_BUGREPORT);
+	printf("%s home page: <%s>\n", PACKAGE_NAME, PACKAGE_URL);
 }
 
 static PlanNode *create_plan_node(PlanNode *parent)
@@ -258,6 +281,26 @@ static void validate_port(const char *port)
     }
 }
 
+static void append_query_input(RowsHintOptions *options,
+							   RowsHintQueryKind kind,
+							   const char *value)
+{
+	RowsHintQueryInput *queries;
+
+	if (options->query_count >= options->query_capacity) {
+		options->query_capacity =
+			options->query_capacity == 0 ? 4 : options->query_capacity * 2;
+		queries = pg_realloc_array(options->queries,
+								   RowsHintQueryInput,
+								   options->query_capacity);
+		options->queries = queries;
+	}
+
+	options->queries[options->query_count].kind = kind;
+	options->queries[options->query_count].value = pg_strdup(value);
+	options->query_count++;
+}
+
 static char *read_sql_file(const char *path)
 {
     FILE *file = fopen(path, "rb");
@@ -296,76 +339,63 @@ static char *read_sql_file(const char *path)
     return sql;
 }
 
-static PGconn *connect_database(const RowsHintOptions *options)
+static const char *skip_leading_space_and_comments(const char *sql)
 {
-    const char *keywords[] = {
-        "port",
-        "dbname",
-        "fallback_application_name",
-        NULL
-    };
-    const char *values[] = {
-        options->port,
-        options->database,
-        options->progname,
-        NULL
-    };
+	const char *cursor = sql;
 
-    PGconn *conn = PQconnectdbParams(keywords, values, true);
-    if (conn == NULL) {
-        pg_log_error("connection to database \"%s\" failed",
-                     options->database);
-        return NULL;
-    }
+	for (;;) {
+		while (*cursor != '\0' && isspace((unsigned char) *cursor)) {
+			cursor++;
+		}
 
-    if (PQstatus(conn) != CONNECTION_OK) {
-        pg_log_error("%s", PQerrorMessage(conn));
-        PQfinish(conn);
-        return NULL;
-    }
+		if (cursor[0] == '-' && cursor[1] == '-') {
+			cursor += 2;
+			while (*cursor != '\0' && *cursor != '\n') {
+				cursor++;
+			}
+			continue;
+		}
 
-    return conn;
+		if (cursor[0] == '/' && cursor[1] == '*') {
+			cursor += 2;
+			while (*cursor != '\0' && !(cursor[0] == '*' && cursor[1] == '/')) {
+				cursor++;
+			}
+			if (*cursor == '\0') {
+				return cursor;
+			}
+			cursor += 2;
+			continue;
+		}
+
+		return cursor;
+	}
 }
 
-static int set_secure_search_path(PGconn *conn)
+static void validate_select_sql(const char *sql)
 {
-    PGresult *res = PQexec(conn, ALWAYS_SECURE_SEARCH_PATH_SQL);
-    if (res == NULL || PQresultStatus(res) != PGRES_TUPLES_OK) {
-        pg_log_error("could not set secure search_path: %s",
-                     PQerrorMessage(conn));
-        PQclear(res);
-        return 1;
-    }
-    PQclear(res);
-    return 0;
-}
+	const char *cursor;
+	static const char keyword[] = "select";
+	int i;
 
-static int run_smoke_sql(const RowsHintOptions *options)
-{
-    PGconn *conn = connect_database(options);
-    if (conn == NULL) {
-        return 1;
-    }
+	if (sql == NULL || sql[0] == '\0') {
+		pg_fatal("SQL text is required");
+	}
 
-    if (set_secure_search_path(conn) != 0) {
-        PQfinish(conn);
-        return 1;
-    }
+	cursor = skip_leading_space_and_comments(sql);
+	if (*cursor == '\0') {
+		pg_fatal("SQL text is empty after leading comments");
+	}
 
-    PGresult *res = PQexec(conn, "select version()");
-    if (res == NULL || PQresultStatus(res) != PGRES_TUPLES_OK ||
-        PQntuples(res) != 1 || PQnfields(res) != 1) {
-        pg_log_error("smoke SQL failed: %s", PQerrorMessage(conn));
-        PQclear(res);
-        PQfinish(conn);
-        return 1;
-    }
+	for (i = 0; keyword[i] != '\0'; i++) {
+		if (tolower((unsigned char) cursor[i]) != keyword[i]) {
+			pg_fatal("only SELECT statements are supported");
+		}
+	}
 
-    printf("%s\n", PQgetvalue(res, 0, 0));
-
-    PQclear(res);
-    PQfinish(conn);
-    return 0;
+	if (isalnum((unsigned char) cursor[i]) || cursor[i] == '_') {
+		pg_fatal("only SELECT statements are supported");
+	}
 }
 
 static bool is_simple_join_node(const PlanNode *node)
@@ -538,56 +568,49 @@ static char *build_hinted_sql(const char *sql, const char *explain_json)
     return output.data;
 }
 
-static int run_explain_analyze(const RowsHintOptions *options)
+static int run_query_inputs(const RowsHintOptions *options)
 {
-    char *sql = read_sql_file(options->sql_file);
+	PGconn *conn = rows_hint_connect_database(&options->connection);
+	int i;
 
-    PQExpBufferData explain_sql;
-    initPQExpBuffer(&explain_sql);
-    appendPQExpBufferStr(&explain_sql, "EXPLAIN (ANALYZE, FORMAT JSON) ");
-    // appendPQExpBufferStr(&explain_sql, "EXPLAIN (ANALYZE) ");
-    appendPQExpBufferStr(&explain_sql, sql);
+	if (conn == NULL) {
+		return 1;
+	}
 
-    if (PQExpBufferDataBroken(explain_sql)) {
-        pg_fatal("out of memory");
-    }
+	for (i = 0; i < options->query_count; i++) {
+		RowsHintQueryInput *input = &options->queries[i];
+		char *sql;
+		char *explain_json;
+		char *hinted_sql;
+		int rc;
 
-    PGconn *conn = connect_database(options);
-    if (conn == NULL) {
-        termPQExpBuffer(&explain_sql);
-        return 1;
-    }
+		if (input->kind == ROWS_HINT_QUERY_TEXT) {
+			sql = pg_strdup(input->value);
+		} else {
+			sql = read_sql_file(input->value);
+		}
 
-    // if (set_secure_search_path(conn) != 0) {
-    //     termPQExpBuffer(&explain_sql);
-    //     PQfinish(conn);
-    //     return 1;
-    // }
+		validate_select_sql(sql);
+		rc = rows_hint_explain_analyze(conn, sql, &explain_json);
+		if (rc != 0) {
+			pg_free(sql);
+			PQfinish(conn);
+			return rc;
+		}
 
-    PGresult *res = PQexec(conn, explain_sql.data);
-    termPQExpBuffer(&explain_sql);
-    if (res == NULL || PQresultStatus(res) != PGRES_TUPLES_OK ||
-        // PQntuples(res) != 1 ||
-        PQnfields(res) != 1) {
-        pg_log_error("EXPLAIN ANALYZE failed: msg %s Status %d ntuples %d nfields %d",
-            PQerrorMessage(conn),
-            PQresultStatus(res),
-            PQntuples(res),
-            PQnfields(res)
-        );
-        PQclear(res);
-        PQfinish(conn);
-        return 1;
-    }
+		hinted_sql = build_hinted_sql(sql, explain_json);
+		pg_free(explain_json);
+		pg_free(sql);
 
-    char *hinted_sql = build_hinted_sql(sql, PQgetvalue(res, 0, 0));
-    printf("%s", hinted_sql);
+		if (i > 0) {
+			putchar('\n');
+		}
+		printf("%s", hinted_sql);
+		pg_free(hinted_sql);
+	}
 
-    pg_free(hinted_sql);
-    PQclear(res);
-    PQfinish(conn);
-    pg_free(sql);
-    return 0;
+	PQfinish(conn);
+	return 0;
 }
 
 int main(int argc, char **argv)
@@ -596,10 +619,15 @@ int main(int argc, char **argv)
     const char *progname = get_progname(argv[0]);
 
     RowsHintOptions options = {
-        .database = NULL,
-        .port = NULL,
-        .sql_file = NULL,
-        .progname = progname
+		.connection = {
+			.host = NULL,
+			.database = NULL,
+			.port = NULL,
+			.user = NULL,
+			.connect_timeout = NULL,
+			.password_mode = ROWS_HINT_PASSWORD_DEFAULT,
+			.progname = progname
+		}
     };
 
     if (argc > 1) {
@@ -614,27 +642,51 @@ int main(int argc, char **argv)
     }
 
     static struct option long_options[] = {
+		{"host", required_argument, NULL, 'h'},
         {"dbname", required_argument, NULL, 'd'},
+		{"username", required_argument, NULL, 'U'},
+		{"command", required_argument, NULL, 'c'},
         {"file", required_argument, NULL, 'f'},
         {"port", required_argument, NULL, 'p'},
+		{"password", no_argument, NULL, 'W'},
+		{"no-password", no_argument, NULL, 'w'},
+		{"connect-timeout", required_argument, NULL, 1000},
         {"version", no_argument, NULL, 'V'},
         {"help", no_argument, NULL, '?'},
         {NULL, 0, NULL, 0}
     };
     int optindex = 0;
     int c;
-    while ((c = getopt_long(argc, argv, "d:f:p:V", long_options, &optindex)) != -1) {
+	while ((c = getopt_long(argc, argv, "h:p:U:d:Wwc:f:V", long_options, &optindex)) != -1) {
         switch (c) {
-            case 'd':
-                options.database = pg_strdup(optarg);
-                break;
+			case 'h':
+				options.connection.host = pg_strdup(optarg);
+				break;
+			case 'd':
+				options.connection.database = pg_strdup(optarg);
+				break;
+			case 'U':
+				options.connection.user = pg_strdup(optarg);
+				break;
+			case 'c':
+				append_query_input(&options, ROWS_HINT_QUERY_TEXT, optarg);
+				break;
             case 'f':
-                options.sql_file = pg_strdup(optarg);
+				append_query_input(&options, ROWS_HINT_QUERY_FILE, optarg);
                 break;
-            case 'p':
-                validate_port(optarg);
-                options.port = pg_strdup(optarg);
-                break;
+			case 'p':
+				validate_port(optarg);
+				options.connection.port = pg_strdup(optarg);
+				break;
+			case 'W':
+				options.connection.password_mode = ROWS_HINT_PASSWORD_PROMPT;
+				break;
+			case 'w':
+				options.connection.password_mode = ROWS_HINT_PASSWORD_NEVER;
+				break;
+			case 1000:
+				options.connection.connect_timeout = pg_strdup(optarg);
+				break;
             case 'V':
                 puts("rows_hint (PostgreSQL) " PG_VERSION);
                 exit(0);
@@ -645,13 +697,8 @@ int main(int argc, char **argv)
         }
     }
 
-    if (options.database == NULL) {
+	if (options.connection.database == NULL) {
         pg_log_error("missing required option: -d DBNAME");
-        pg_log_error_hint("Try \"%s --help\" for more information.", progname);
-        exit(1);
-    }
-    if (options.port == NULL) {
-        pg_log_error("missing required option: -p PORT");
         pg_log_error_hint("Try \"%s --help\" for more information.", progname);
         exit(1);
     }
@@ -661,8 +708,8 @@ int main(int argc, char **argv)
         exit(1);
     }
 
-    if (options.sql_file != NULL) {
-        return run_explain_analyze(&options);
+	if (options.query_count > 0) {
+		return run_query_inputs(&options);
     }
-    return run_smoke_sql(&options);
+	return rows_hint_run_smoke_sql(&options.connection);
 }
