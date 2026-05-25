@@ -43,6 +43,34 @@ command_checks_all(
     [qr/invalid port number/],
     'rows_hint rejects invalid port number');
 
+command_checks_all(
+    [ 'rows_hint', '-d', $database, '--target-time-ms=0' ],
+    1,
+    [qr/^$/],
+    [qr/invalid value for --target-time-ms/],
+    'rows_hint rejects zero target time');
+
+command_checks_all(
+    [ 'rows_hint', '-d', $database, '--target-time-ms=-1' ],
+    1,
+    [qr/^$/],
+    [qr/invalid value for --target-time-ms/],
+    'rows_hint rejects negative target time');
+
+command_checks_all(
+    [ 'rows_hint', '-d', $database, '--target-time-ms=abc' ],
+    1,
+    [qr/^$/],
+    [qr/invalid value for --target-time-ms/],
+    'rows_hint rejects non-numeric target time');
+
+command_checks_all(
+    [ 'rows_hint', '-d', $database, '--max-iterations=0' ],
+    1,
+    [qr/^$/],
+    [qr/invalid value for --max-iterations/],
+    'rows_hint rejects zero max iterations');
+
 my $sqlfile = PostgreSQL::Test::Utils::tempdir . '/input.sql';
 append_to_file($sqlfile, $join_sql);
 
@@ -59,6 +87,38 @@ command_checks_all(
     [@hinted_join_output],
     [qr/^$/],
     'rows_hint accepts SQL from command line');
+
+command_checks_all(
+    [
+        'rows_hint',
+        @connection_options,
+        '--target-time-ms=1000000',
+        '--max-iterations=5',
+        '-c',
+        $join_sql
+    ],
+    0,
+    [ qr{^\Q$join_sql\E\s*$}s, qr{^(?!.*"Plan").*$}s ],
+    [qr/^rows_hint: iterations=1 final_execution_time_ms=\d+(?:\.\d+)?\n$/],
+    'rows_hint feedback loop stops when target time is already satisfied');
+
+command_checks_all(
+    [
+        'rows_hint',
+        @connection_options,
+        '--target-time-ms=0.000001',
+        '--max-iterations=2',
+        '-c',
+        $join_sql
+    ],
+    0,
+    [
+        qr{\Q$join_sql\E},
+        qr{^(?!.*Rows\(c n \d+\).*Rows\(c n \d+\)).*$}s,
+        qr{^(?!.*"Plan").*$}s
+    ],
+    [qr/^rows_hint: iterations=2 final_execution_time_ms=\d+(?:\.\d+)?\n$/],
+    'rows_hint feedback loop stops normally at max iterations');
 
 command_checks_all(
     [
