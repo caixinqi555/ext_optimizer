@@ -449,6 +449,11 @@ other			.
 					BEGIN(xc);
 					/* Put back any characters past slash-star; see above */
 					yyless(2);
+					if (yyextra->is_hint_str)
+					{
+						startlit();
+						addlit(yytext, yyleng, yyscanner);
+					}
 				}
 
 <xc>{
@@ -456,6 +461,8 @@ other			.
 					(yyextra->xcdepth)++;
 					/* Put back any characters past slash-star; see above */
 					yyless(2);
+					if (yyextra->is_hint_str)
+						addlit(yytext, yyleng, yyscanner);
 				}
 
 {xcstop}		{
@@ -463,18 +470,31 @@ other			.
 						BEGIN(INITIAL);
 					else
 						(yyextra->xcdepth)--;
+					if (yyextra->is_hint_str)
+					{
+						addlit(yytext, yyleng, yyscanner);
+						yylval->str = litbufdup(yyscanner);
+						yyextra->is_hint_str = false;
+						return HINT_COMMENT;
+					}
 				}
 
 {xcinside}		{
 					/* ignore */
+					if (yyextra->is_hint_str)
+						addlit(yytext, yyleng, yyscanner);
 				}
 
 {op_chars}		{
 					/* ignore */
+					if (yyextra->is_hint_str)
+						addlit(yytext, yyleng, yyscanner);
 				}
 
 \*+				{
 					/* ignore */
+					if (yyextra->is_hint_str)
+						addlit(yytext, yyleng, yyscanner);
 				}
 
 <<EOF>>			{
@@ -1261,6 +1281,7 @@ scanner_init(const char *str,
 	yyext->literalalloc = 1024;
 	yyext->literalbuf = (char *) palloc(yyext->literalalloc);
 	yyext->literallen = 0;
+	yyext->is_hint_str = false;
 
 	return scanner;
 }

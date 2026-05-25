@@ -40,6 +40,47 @@ typedef enum QuerySource
 	QSRC_NON_INSTEAD_RULE,		/* added by non-INSTEAD rule */
 } QuerySource;
 
+typedef enum HintKeyword
+{
+	HINT_KEYWORD_ROWS,
+} HintKeyword;
+
+typedef enum HintStatus
+{
+	HINT_STATE_NOTUSED = 0,
+	HINT_STATE_USED,
+	HINT_STATE_DUPLICATION,
+	HINT_STATE_ERROR,
+} HintStatus;
+
+typedef enum RowsValueType
+{
+	RVT_ABSOLUTE,
+	RVT_ADD,
+	RVT_SUB,
+	RVT_MULTI,
+} RowsValueType;
+
+typedef struct RowsHint
+{
+	NodeTag		type;
+	List	   *relnames;
+	HintKeyword hint_keyword;
+	HintStatus	state;
+	Bitmapset  *joinrelids pg_node_attr(query_jumble_ignore);
+	char	   *rows_str;
+	RowsValueType value_type;
+	double		rows;
+} RowsHint;
+
+typedef struct HintState
+{
+	NodeTag		type;
+	int			nall_hints;
+	List	   *row_hint;
+	List	   *hint_warning;
+} HintState;
+
 /* Sort ordering options for ORDER BY and CREATE INDEX */
 typedef enum SortByDir
 {
@@ -172,6 +213,9 @@ typedef struct Query
 	bool		hasGroupRTE pg_node_attr(query_jumble_ignore);
 	/* is a RETURN statement */
 	bool		isReturn pg_node_attr(query_jumble_ignore);
+
+	/* optimizer hints parsed from a GaussDB-compatible hint comment */
+	HintState  *hintState pg_node_attr(query_jumble_ignore);
 
 	List	   *cteList;		/* WITH list (of CommonTableExpr's) */
 
@@ -2332,6 +2376,7 @@ typedef struct SelectStmt
 	bool		all;			/* ALL specified? */
 	struct SelectStmt *larg;	/* left child */
 	struct SelectStmt *rarg;	/* right child */
+	HintState  *hintState;
 	/* Eventually add fields for CORRESPONDING spec here */
 } SelectStmt;
 

@@ -102,6 +102,7 @@ typedef struct core_yy_extra_type
 	 */
 	int			state_before_str_stop;	/* start cond. before end quote */
 	int			xcdepth;		/* depth of nesting in slash-star comments */
+	bool		is_hint_str;	/* current block comment can be a hint */
 	char	   *dolqstart;		/* current $foo$ quote start string */
 	YYLTYPE		save_yylloc;	/* one-element stack for PUSH_YYLLOC() */
 

@@ -43,6 +43,7 @@
 #include "optimizer/prep.h"
 #include "optimizer/tlist.h"
 #include "parser/parse_clause.h"
+#include "parser/parse_hint.h"
 #include "parser/parsetree.h"
 #include "partitioning/partbounds.h"
 #include "port/pg_bitutils.h"
@@ -505,6 +506,8 @@ set_rel_size(PlannerInfo *root, RelOptInfo *rel,
 	/*
 	 * We insist that all non-dummy rels have a nonzero rowcount estimate.
 	 */
+	if (rel->rtekind != RTE_SUBQUERY)
+		adjust_rows_according_to_hint(root->parse->hintState, rel, NULL);
 	Assert(rel->rows > 0 || IS_DUMMY_REL(rel));
 }
 
@@ -2858,6 +2861,7 @@ set_subquery_pathlist(PlannerInfo *root, RelOptInfo *rel,
 	 * not happy.
 	 */
 	set_subquery_size_estimates(root, rel);
+	adjust_rows_according_to_hint(root->parse->hintState, rel, NULL);
 
 	/*
 	 * Also detect whether the reltarget is trivial, so that we can pass that

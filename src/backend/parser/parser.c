@@ -129,6 +129,11 @@ base_yylex(YYSTYPE *lvalp, YYLTYPE *llocp, core_yyscan_t yyscanner)
 	else
 		cur_token = core_yylex(&(lvalp->core_yystype), llocp, yyscanner);
 
+	if (cur_token == SELECT)
+		yyextra->core_yy_extra.is_hint_str = true;
+	else if (cur_token != HINT_COMMENT)
+		yyextra->core_yy_extra.is_hint_str = false;
+
 	/*
 	 * If this token isn't one that requires lookahead, just return it.  If it
 	 * does, determine the token length.  (We could get that via strlen(), but

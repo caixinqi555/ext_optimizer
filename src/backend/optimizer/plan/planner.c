@@ -54,6 +54,7 @@
 #include "parser/analyze.h"
 #include "parser/parse_agg.h"
 #include "parser/parse_clause.h"
+#include "parser/parse_hint.h"
 #include "parser/parse_relation.h"
 #include "parser/parsetree.h"
 #include "partitioning/partdesc.h"
@@ -902,6 +903,8 @@ subquery_planner(PlannerGlobal *glob, Query *parse, char *plan_name,
 	 */
 	if (parse->setOperations)
 		flatten_simple_union_all(root);
+
+	transform_hints(root, parse, parse->hintState);
 
 	/*
 	 * Survey the rangetable to see what kinds of entries are present.  We can

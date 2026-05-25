@@ -33,6 +33,7 @@
 #include "optimizer/restrictinfo.h"
 #include "optimizer/tlist.h"
 #include "parser/parse_oper.h"
+#include "parser/parse_hint.h"
 #include "parser/parse_relation.h"
 #include "rewrite/rewriteManip.h"
 #include "utils/hsearch.h"
@@ -955,6 +956,8 @@ build_join_rel(PlannerInfo *root,
 	 */
 	set_joinrel_size_estimates(root, joinrel, outer_rel, inner_rel,
 							   sjinfo, restrictlist);
+	adjust_rows_according_to_hint(root->parse->hintState, joinrel,
+								  outer_rel->relids);
 
 	/*
 	 * Set the consider_parallel flag if this joinrel could potentially be

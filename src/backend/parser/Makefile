@@ -15,6 +15,8 @@ override CPPFLAGS := -I. -I$(srcdir) $(CPPFLAGS)
 OBJS = \
 	analyze.o \
 	gram.o \
+	hint_gram.o \
+	hint_scan.o \
 	parse_agg.o \
 	parse_clause.o \
 	parse_coerce.o \
@@ -29,6 +31,7 @@ OBJS = \
 	parse_node.o \
 	parse_oper.o \
 	parse_param.o \
+	parse_hint.o \
 	parse_relation.o \
 	parse_target.o \
 	parse_type.o \
@@ -54,19 +57,30 @@ include $(top_srcdir)/src/backend/common.mk
 gram.h: gram.c
 	touch $@
 
+hint_gram.h: hint_gram.c
+	touch $@
+
 gram.c: BISONFLAGS += -d
 gram.c: BISON_CHECK_CMD = $(PERL) $(srcdir)/check_keywords.pl $< $(top_srcdir)/src/include/parser/kwlist.h
+
+hint_gram.c: BISONFLAGS += -d
 
 
 scan.c: FLEXFLAGS = -CF -p -p
 scan.c: FLEX_NO_BACKUP=yes
 
+hint_scan.c: FLEX_NO_BACKUP=yes
+
 
 # Force these dependencies to be known even without dependency info built:
 gram.o scan.o parser.o: gram.h
+hint_gram.o hint_scan.o parse_hint.o: hint_gram.h
 
 clean:
 	rm -f gram.c \
 	      gram.h \
+	      hint_gram.c \
+	      hint_gram.h \
+	      hint_scan.c \
 	      scan.c
 	rm -f lex.backup

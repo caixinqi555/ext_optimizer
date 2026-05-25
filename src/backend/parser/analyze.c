@@ -1752,6 +1752,7 @@ transformSelectStmt(ParseState *pstate, SelectStmt *stmt,
 	ListCell   *l;
 
 	qry->commandType = CMD_SELECT;
+	qry->hintState = stmt->hintState;
 
 	/* process the WITH clause independently of all else */
 	if (stmt->withClause)

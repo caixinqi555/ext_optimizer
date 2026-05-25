@@ -57,6 +57,7 @@
 #include "gramparse.h"
 #include "nodes/makefuncs.h"
 #include "nodes/nodeFuncs.h"
+#include "parser/parse_hint.h"
 #include "parser/parser.h"
 #include "utils/datetime.h"
 #include "utils/xml.h"
@@ -323,7 +324,7 @@ static Node *makeRecursiveViewSelect(char *relname, List *aliases, Node *query);
 				simple_select values_clause
 				PLpgSQL_Expr PLAssignStmt
 
-%type <str>			opt_single_name
+%type <str>			hint_string opt_single_name
 %type <list>		opt_qualified_name
 %type <boolean>		opt_concurrently opt_usingindex
 %type <dbehavior>	opt_drop_behavior
@@ -731,6 +732,7 @@ static Node *makeRecursiveViewSelect(char *relname, List *aliases, Node *query);
  * parse errors.  It is needed by PL/pgSQL.
  */
 %token <str>	IDENT UIDENT FCONST SCONST USCONST BCONST XCONST Op
+%token <str>	HINT_COMMENT
 %token <ival>	ICONST PARAM
 %token			TYPECAST DOT_DOT COLON_EQUALS EQUALS_GREATER
 %token			LESS_EQUALS GREATER_EQUALS NOT_EQUALS
@@ -13739,39 +13741,41 @@ select_clause:
  * However, this is not checked by the grammar; parse analysis must check it.
  */
 simple_select:
-			SELECT opt_all_clause opt_target_list
+			SELECT hint_string opt_all_clause opt_target_list
 			into_clause from_clause where_clause
 			group_clause having_clause window_clause
 				{
 					SelectStmt *n = makeNode(SelectStmt);
 
-					n->targetList = $3;
-					n->intoClause = $4;
-					n->fromClause = $5;
-					n->whereClause = $6;
-					n->groupClause = ($7)->list;
-					n->groupDistinct = ($7)->distinct;
-					n->groupByAll = ($7)->all;
-					n->havingClause = $8;
-					n->windowClause = $9;
+					n->targetList = $4;
+					n->intoClause = $5;
+					n->fromClause = $6;
+					n->whereClause = $7;
+					n->groupClause = ($8)->list;
+					n->groupDistinct = ($8)->distinct;
+					n->groupByAll = ($8)->all;
+					n->havingClause = $9;
+					n->windowClause = $10;
+					n->hintState = create_hintstate($2);
 					$$ = (Node *) n;
 				}
-			| SELECT distinct_clause target_list
+			| SELECT hint_string distinct_clause target_list
 			into_clause from_clause where_clause
 			group_clause having_clause window_clause
 				{
 					SelectStmt *n = makeNode(SelectStmt);
 
-					n->distinctClause = $2;
-					n->targetList = $3;
-					n->intoClause = $4;
-					n->fromClause = $5;
-					n->whereClause = $6;
-					n->groupClause = ($7)->list;
-					n->groupDistinct = ($7)->distinct;
-					n->groupByAll = ($7)->all;
-					n->havingClause = $8;
-					n->windowClause = $9;
+					n->distinctClause = $3;
+					n->targetList = $4;
+					n->intoClause = $5;
+					n->fromClause = $6;
+					n->whereClause = $7;
+					n->groupClause = ($8)->list;
+					n->groupDistinct = ($8)->distinct;
+					n->groupByAll = ($8)->all;
+					n->havingClause = $9;
+					n->windowClause = $10;
+					n->hintState = create_hintstate($2);
 					$$ = (Node *) n;
 				}
 			| values_clause							{ $$ = $1; }
@@ -13805,6 +13809,17 @@ simple_select:
 			| select_clause EXCEPT set_quantifier select_clause
 				{
 					$$ = makeSetOp(SETOP_EXCEPT, $3 == SET_QUANTIFIER_ALL, $1, $4);
+				}
+		;
+
+hint_string:
+			HINT_COMMENT
+				{
+					$$ = $1;
+				}
+			| /*EMPTY*/
+				{
+					$$ = NULL;
 				}
 		;
 

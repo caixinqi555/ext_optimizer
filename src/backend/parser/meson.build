@@ -16,6 +16,7 @@ backend_sources += files(
   'parse_node.c',
   'parse_oper.c',
   'parse_param.c',
+  'parse_hint.c',
   'parse_relation.c',
   'parse_target.c',
   'parse_type.c',
@@ -42,6 +43,22 @@ backend_parser = custom_target('gram',
 )
 generated_sources += backend_parser.to_list()
 parser_sources += backend_parser
+
+hint_parser = custom_target('hint_gram',
+  input: 'hint_gram.y',
+  kwargs: bison_kw,
+)
+generated_sources += hint_parser.to_list()
+parser_sources += hint_parser
+
+hint_scanner = custom_target('hint_scan',
+  input: 'hint_scan.l',
+  output: 'hint_scan.c',
+  command: flex_cmd,
+  depends: hint_parser,
+)
+generated_sources += hint_scanner
+parser_sources += hint_scanner
 
 parser = static_library('parser',
   parser_sources,
